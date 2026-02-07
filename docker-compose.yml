@@ -1,0 +1,49 @@
+version: '3.8'
+
+services:
+  # Database Service
+  db:
+    image: mysql:8.0
+    container_name: coffee_db
+    environment:
+      MYSQL_ROOT_PASSWORD: 2005
+      MYSQL_DATABASE: coffee_db
+    ports:
+      - "3307:3306" # Expose on 3307 to avoid conflict with local MySQL if running
+    volumes:
+      - db_data:/var/lib/mysql
+    networks:
+      - coffee-net
+
+  # Backend Service (Spring Boot)
+  backend:
+    build: .
+    container_name: coffee_backend
+    ports:
+      - "8080:8080"
+    depends_on:
+      - db
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://db:3306/coffee_db?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: 2005
+    networks:
+      - coffee-net
+
+  # Frontend Service (React + Nginx)
+  frontend:
+    build: ./frontend
+    container_name: coffee_frontend
+    ports:
+      - "5173:80" # Map host 5173 to container 80 (nginx)
+    depends_on:
+      - backend
+    networks:
+      - coffee-net
+
+networks:
+  coffee-net:
+    driver: bridge
+
+volumes:
+  db_data:

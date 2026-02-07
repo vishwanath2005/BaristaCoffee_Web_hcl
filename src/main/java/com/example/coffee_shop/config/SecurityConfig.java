@@ -23,7 +23,8 @@ public class SecurityConfig {
                 .csrf(AbstractHttpConfigurer::disable)
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/auth/**", "/api/menu").permitAll() // Public access
+                        .requestMatchers("/api/auth/**", "/api/menu", "/api/stats", "/api/simulate").permitAll() // Public
+                                                                                                                 // access
                         .anyRequest().authenticated())
                 .httpBasic(basic -> {
                 }); // Enable Basic Auth for testing if needed

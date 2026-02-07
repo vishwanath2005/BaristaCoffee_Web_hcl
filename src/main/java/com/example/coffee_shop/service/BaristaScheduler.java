@@ -23,6 +23,7 @@ public class BaristaScheduler {
     private final OrderRepository orderRepository;
     private final BaristaRepository baristaRepository;
     private final PriorityService priorityService;
+    private final AssignmentStrategy assignmentStrategy;
 
     @Scheduled(fixedRate = 30000) // Run every 30 seconds
     @Transactional
@@ -51,44 +52,38 @@ public class BaristaScheduler {
             return;
         }
 
-        double totalLoad = activeBaristas.stream().mapToInt(Barista::getCurrentLoadMinutes).sum();
-        double avgLoad = activeBaristas.isEmpty() ? 0 : totalLoad / activeBaristas.size();
+        // Use the Strategy to assigning orders (updates objects in memory)
+        assignmentStrategy.assignOrders(sortedOrders, activeBaristas, LocalDateTime.now());
 
-        for (Barista barista : activeBaristas) {
-            if (barista.getCurrentLoadMinutes() > 15) {
-                continue; // Too busy
-            }
+        // Save changes to DB
+        // sortedOrders now contains only the orders that were NOT assigned?
+        // No, assignmentStrategy removes them from the list if strict reference is
+        // used,
+        // but we need to save the ones that WERE assigned.
+        // Actually, the List passed to assignmentStrategy is modified (items removed).
+        // The objects themselves (Order) are modified (status set to PREPARING).
+        // We need to save the modified orders.
+        // Wait, if they are removed from sortedOrders, we lose the reference to save
+        // them?
+        // Strategy should probably NOT remove them or we need a copy.
+        // OR: We iterate and check status.
 
-            boolean isOverloaded = barista.getCurrentLoadMinutes() > (avgLoad * 1.2);
-            Order orderToAssign = null;
+        // Better approach:
+        // We know which orders were waiting. We can just saveAll(waitingOrders) because
+        // they are managed entities and their state was updated by the strategy.
+        // sortedOrders is just a sorted view/copy.
 
-            if (isOverloaded) {
-                // Prefer 1-2 min drinks
-                for (Order order : sortedOrders) {
-                    if (order.getDrink().getPrepTimeMinutes() <= 2) {
-                        orderToAssign = order;
-                        break;
-                    }
-                }
-            } else {
-                if (!sortedOrders.isEmpty()) {
-                    orderToAssign = sortedOrders.get(0);
-                }
-            }
+        // Let's verify: sortedOrders is from repository. if we modify objects inside
+        // it,
+        // waitingOrders (which contains same objects) reflects changes?
+        // JPA entities are valid references. Yes.
 
-            if (orderToAssign != null) {
-                sortedOrders.remove(orderToAssign);
-                assignOrderToBarista(orderToAssign, barista);
-            }
-        }
+        orderRepository.saveAll(waitingOrders);
+        baristaRepository.saveAll(activeBaristas);
     }
 
     private void checkReadyOrders() {
         // Find all orders that are PREPARING
-        // Since we don't have a direct repository method for PREPARING, we might need
-        // to add it or fetch all and filter.
-        // Better to add findByStatus to repository if not strictly just WAITING.
-        // Actually OrderRepository likely has findByStatus which is generic.
         List<Order> preparingOrders = orderRepository.findByStatus(OrderStatus.PREPARING);
         LocalDateTime now = LocalDateTime.now();
 
@@ -96,11 +91,7 @@ public class BaristaScheduler {
             if (order.getEstimatedCompletionTime() != null && order.getEstimatedCompletionTime().isBefore(now)) {
                 log.info("Order {} is ready for pickup!", order.getId());
                 order.setStatus(OrderStatus.READY_TO_PICKUP);
-                // Reduce load on barista?
-                // Ideally yes, but our simple model increments load at assignment.
-                // We could decrement it here, or just let the scheduler reset loads
-                // periodically.
-                // For this simple logic, let's assume load clears over time or we decrement it.
+
                 if (order.getAssignedBarista() != null) {
                     Barista b = order.getAssignedBarista();
                     b.setCurrentLoadMinutes(
@@ -110,18 +101,5 @@ public class BaristaScheduler {
                 orderRepository.save(order);
             }
         }
-    }
-
-    private void assignOrderToBarista(Order order, Barista barista) {
-        order.setAssignedBarista(barista);
-        order.setStatus(OrderStatus.PREPARING);
-        order.setEstimatedCompletionTime(LocalDateTime.now().plusMinutes(order.getDrink().getPrepTimeMinutes()));
-
-        barista.setCurrentLoadMinutes(barista.getCurrentLoadMinutes() + order.getDrink().getPrepTimeMinutes());
-
-        orderRepository.save(order);
-        baristaRepository.save(barista);
-
-        log.info("Assigned Order {} to Barista {}", order.getId(), barista.getName());
     }
 }
